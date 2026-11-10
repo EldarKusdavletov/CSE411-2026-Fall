@@ -230,122 +230,272 @@ public class TypeChecker {
       setResult(n, tf.Int);
       return false;
     }
+    /** Type checks e and returns its type. */
+    protected Type typeOf(final Expression e) {
+      e.accept(this);
+      return getResult();
+    }
+    /** A value of type from can be stored where type to is expected. */
+    protected boolean assignable(final Type to, final Type from) {
+      return to == from
+          || ((from instanceof NullType) && (to instanceof NonPrimitiveType));
+    }
+    protected void expectBoolean(final Expression cond, final String where) {
+      if (typeOf(cond) != tf.Boolean)
+        throw new Error(cond, "Expecting a boolean type expression as the "
+            + "condition of " + where + ": \"" + cond + "\"");
+    }
+    protected void expectOperand(final InfixExpression n, final Type actual,
+        final Type expected, final String side) {
+      if (actual != expected)
+        throw new Error(n, "Expecting " + (expected == tf.Int ? "an int" : "a boolean")
+            + " type expression as the " + side + " operand of \""
+            + n.getOperator() + "\" in \"" + n + "\"");
+    }
     @Override
     public boolean visit(ParenthesizedExpression n) {
-      // TODO
+      setResult(n, typeOf(n.getExpression()));
       return false;
     }
     @Override
     public boolean visit(FieldDeclaration n) {
-      // TODO
+      resultTypeMap.put(n, convertType(n, n.getType()));
       return false;
     }
     @Override
     public boolean visit(MethodDeclaration n) {
-      // TODO
+      methodReturnType = convertType(n, n.getReturnType2());
+      final List<Type> params = new ArrayList<>();
+      for (final Object o : n.parameters()) {
+        final SingleVariableDeclaration p = (SingleVariableDeclaration) o;
+        final Type t = convertType(p, p.getType());
+        resultTypeMap.put(p, t);
+        params.add(t);
+      }
+      resultMethodTypeMap.put(n, new Pair<Type, List<Type>>(methodReturnType, params));
+      if (n.getBody() != null)
+        n.getBody().accept(this);
+      methodReturnType = null;
       return false;
     }
     @Override
     public boolean visit(MethodInvocation n) {
-      // TODO
+      final List<?> args = n.arguments();
+      final Type[] a = new Type[args.size()];
+      for (int i = 0; i < a.length; i++)
+        a[i] = typeOf((Expression) args.get(i));
+      final String m = n.getName().getIdentifier();
+      final Object d = symbolMap.get(n);
+      if (d instanceof MethodDeclaration) {
+        typeCheckMethodInvocation(n, className, m, a, (MethodDeclaration) d);
+      } else {
+        // Library call such as StaticJavaLib.println(..): resolve it by reflection.
+        if (n.getExpression() == null)
+          throw new Error(n, "Unresolvable method \"" + m + "\"");
+        final String c = n.getExpression().toString();
+        typeCheckMethodInvocation(n, c, m, a, resolveMethod(n, c, m, a));
+      }
       return false;
     }
     @Override
     public boolean visit(SimpleName n) {
-      // TODO
+      final Object d = symbolMap.get(n);
+      final org.eclipse.jdt.core.dom.Type t;
+      if (d instanceof VariableDeclarationStatement)
+        t = ((VariableDeclarationStatement) d).getType();
+      else if (d instanceof SingleVariableDeclaration)
+        t = ((SingleVariableDeclaration) d).getType();
+      else if (d instanceof FieldDeclaration)
+        t = ((FieldDeclaration) d).getType();
+      else
+        throw new Error(n, "Unresolvable name \"" + n + "\"");
+      setResult(n, convertType(n, t));
       return false;
     }
     @Override
     public boolean visit(TypeDeclaration n) {
-      // TODO
+      className = n.getName().getIdentifier();
+      resultTypeMap.put(n, tf.getClassType(className));
+      for (final Object o : n.bodyDeclarations())
+        ((ASTNode) o).accept(this);
+      className = null;
       return false;
     }
     @Override
     public boolean visit(VariableDeclarationStatement n) {
-      // TODO
+      resultTypeMap.put(n, convertType(n, n.getType()));
       return false;
     }
     @Override
     public boolean visit(Assignment n) {
-      // TODO
+      final Type l = typeOf(n.getLeftHandSide());
+      final Type r = typeOf(n.getRightHandSide());
+      if (!assignable(l, r))
+        throw new Error(n, "Type mismatch in \"" + n + "\": " + l + " = " + r);
       return false;
     }
     @Override
     public boolean visit(ExpressionStatement n) {
-      // TODO
+      typeOf(n.getExpression());
       return false;
     }
     @Override
     public boolean visit(InfixExpression n) {
-      // TODO
+      final InfixExpression.Operator op = n.getOperator();
+      final Type l = typeOf(n.getLeftOperand());
+      final Type r = typeOf(n.getRightOperand());
+      if (op == InfixExpression.Operator.EQUALS
+          || op == InfixExpression.Operator.NOT_EQUALS) {
+        if (l == tf.Void || !(assignable(l, r) || assignable(r, l)))
+          throw new Error(n, "Type mismatch in \"" + n + "\": " + l + " " + op + " " + r);
+        setResult(n, tf.Boolean);
+      } else if (op == InfixExpression.Operator.CONDITIONAL_AND
+          || op == InfixExpression.Operator.CONDITIONAL_OR) {
+        expectOperand(n, l, tf.Boolean, "left-hand");
+        expectOperand(n, r, tf.Boolean, "right-hand");
+        setResult(n, tf.Boolean);
+      } else {
+        expectOperand(n, l, tf.Int, "left-hand");
+        expectOperand(n, r, tf.Int, "right-hand");
+        final boolean relational = op == InfixExpression.Operator.LESS
+            || op == InfixExpression.Operator.LESS_EQUALS
+            || op == InfixExpression.Operator.GREATER
+            || op == InfixExpression.Operator.GREATER_EQUALS;
+        setResult(n, relational ? tf.Boolean : tf.Int);
+      }
       return false;
     }
     @Override
     public boolean visit(PrefixExpression n) {
-      // TODO
+      final Type expected =
+          n.getOperator() == PrefixExpression.Operator.NOT ? tf.Boolean : tf.Int;
+      if (typeOf(n.getOperand()) != expected)
+        throw new Error(n, "Expecting " + (expected == tf.Int ? "an int" : "a boolean")
+            + " type expression as the operand of \"" + n.getOperator()
+            + "\" in \"" + n + "\"");
+      setResult(n, expected);
       return false;
     }
     @Override
     public boolean visit(ReturnStatement n) {
-      // TODO
+      final Expression e = n.getExpression();
+      if (methodReturnType == tf.Void) {
+        if (e != null)
+          throw new Error(n, "Unexpected return's expression in \"" + n + "\"");
+      } else if (e == null || !assignable(methodReturnType, typeOf(e))) {
+        throw new Error(n, "Expecting " + methodReturnType
+            + " return expression in \"" + n + "\"");
+      }
       return false;
     }
     @Override
     public boolean visit(IfStatement n) {
-      // TODO
+      expectBoolean(n.getExpression(), "an if-statement");
+      n.getThenStatement().accept(this);
+      if (n.getElseStatement() != null)
+        n.getElseStatement().accept(this);
       return false;
     }
     @Override
     public boolean visit(WhileStatement n) {
-      // TODO
+      expectBoolean(n.getExpression(), "a while-statement");
+      n.getBody().accept(this);
       return false;
     }
 
     @Override
     public boolean visit(final ArrayAccess node) {
-      // TODO
+      final Type a = typeOf(node.getArray());
+      final Type i = typeOf(node.getIndex());
+      if (!(a instanceof ArrayType))
+        throw new Error(node, "Expecting an array type expression in '" + node + "'");
+      if (i != tf.Int)
+        throw new Error(node, "Expecting an int type for the index of '" + node + "\"");
+      setResult(node, ((ArrayType) a).baseType);
       return false;
     }
 
     @Override
     public boolean visit(final ArrayCreation node) {
-      // TODO
+      final ArrayType t = (ArrayType) convertType(node, node.getType());
+      for (final Object o : node.dimensions())
+        if (typeOf((Expression) o) != tf.Int)
+          throw new Error(node, "Expecting an int type expression for the array length in '"
+              + node + "'");
+      final ArrayInitializer init = node.getInitializer();
+      if (init != null) {
+        final List<?> es = init.expressions();
+        for (int i = 0; i < es.size(); i++) {
+          final Type et = typeOf((Expression) es.get(i));
+          if (!assignable(t.baseType, et))
+            throw new Error(node, "Type mismatch in array initializer element " + i
+                + " in '" + node + "': " + t.baseType + " : " + et);
+        }
+      }
+      setResult(node, t);
       return false;
     }
 
     @Override
     public boolean visit(final ClassInstanceCreation node) {
-      // TODO
+      setResult(node, convertType(node, node.getType()));
       return false;
     }
 
     @Override
     public boolean visit(final ConditionalExpression node) {
-      // TODO
+      if (typeOf(node.getExpression()) != tf.Boolean)
+        throw new Error(node, "Expecting a boolean type expression as the condition in '"
+            + node + "\"");
+      final Type a = typeOf(node.getThenExpression());
+      final Type b = typeOf(node.getElseExpression());
+      final Type r;
+      if (a == b)
+        r = a;
+      else if (assignable(b, a))
+        r = b; // a is null
+      else if (assignable(a, b))
+        r = a; // b is null
+      else
+        throw new Error(node, "Type mismatch for conditional expression '" + node
+            + "\": " + a + " : " + b);
+      setResult(node, r);
       return false;
     }
 
     @Override
     public boolean visit(final DoStatement node) {
-      // TODO
+      node.getBody().accept(this);
+      expectBoolean(node.getExpression(), "a while-statement");
       return false;
     }
 
     @Override
     public boolean visit(final FieldAccess node) {
-      // TODO
+      final Type t = typeOf(node.getExpression());
+      final String f = node.getName().getIdentifier();
+      final Type ft = t instanceof ClassType ? ((ClassType) t).fieldTypeMap.get(f) : null;
+      if (ft == null)
+        throw new Error(node, "Undeclared field \"" + f + "\" in '" + node + "'");
+      setResult(node, ft);
       return false;
     }
 
     @Override
     public boolean visit(final ForStatement node) {
-      // TODO
+      for (final Object o : node.initializers())
+        typeOf((Expression) o);
+      if (node.getExpression() != null)
+        expectBoolean(node.getExpression(), "a for-statement");
+      for (final Object o : node.updaters())
+        typeOf((Expression) o);
+      node.getBody().accept(this);
       return false;
     }
 
     @Override
     public boolean visit(final NullLiteral node) {
-      // TODO
+      setResult(node, tf.Null);
       return false;
     }
 
